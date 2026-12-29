@@ -28,11 +28,39 @@ jobs:
           rm -f test/widget_test.dart
           flutter pub get
 
+      - name: Configure Android permissions
+        run: |
+          python3 - << 'EOF'
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r", encoding="utf-8") as f:
+              content = f.read()
+
+          if "android.permission.INTERNET" not in content:
+              content = content.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.INTERNET"/>\n'
+                  '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n'
+                  '    <application',
+                  1,
+              )
+
+          if "usesCleartextTraffic" not in content:
+              content = content.replace(
+                  "<application",
+                  '<application android:usesCleartextTraffic="true"',
+                  1,
+              )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+          EOF
+          cat android/app/src/main/AndroidManifest.xml
+
       - name: Analyze
         run: flutter analyze
 
       - name: Build release APK
-        run: flutter build apk --release || true
+        run: flutter build apk --release
 
       - name: Locate release APK
         run: |
@@ -42,5 +70,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: huangguo-vip-apk
-          path: "**/*.apk"
+          path: "**/flutter-apk/*.apk"
           retention-days: 30
