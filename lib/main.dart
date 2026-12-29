@@ -40,6 +40,22 @@ String normalizeMediaUrl(String? rawUrl, String baseUrl) {
   return '$baseUrl/$url';
 }
 
+Future<String> probeHttpStatus(String url, Map<String, String> headers) async {
+  final client = http.Client();
+  try {
+    final req = http.Request('GET', Uri.parse(url));
+    req.headers.addAll(headers);
+    req.headers['Range'] = 'bytes=0-1023';
+    final res = await client.send(req).timeout(const Duration(seconds: 6));
+    final contentType = res.headers['content-type'] ?? '未知类型';
+    return 'HTTP ${res.statusCode} ($contentType)';
+  } catch (e) {
+    return '请求异常: $e';
+  } finally {
+    client.close();
+  }
+}
+
 class HuangguoVIPApp extends StatelessWidget {
   const HuangguoVIPApp({super.key});
 
@@ -96,7 +112,7 @@ class _HomePageState extends State<HomePage> {
       _errorMsg = null;
     });
 
-    String? lastError;
+    final errors = <String>[];
     for (final apiBase in kApiBases) {
       try {
         final params = <String, String>{
@@ -129,10 +145,10 @@ class _HomePageState extends State<HomePage> {
                 for (final item in items) {
                   final rawCover = item['cover']?.toString() ?? '';
                   _dramas.add({
-                    'id': item['id'],
+                    'id': int.tryParse('${item['id']}') ?? 0,
                     'title': item['title'] ?? '',
                     'cover': normalizeMediaUrl(rawCover, apiBase),
-                    'score': ((item['score'] ?? 0) as num).toDouble(),
+                    'score': double.tryParse('${item['score'] ?? 0}') ?? 0.0,
                     'episodes': item['episode_count'] ?? 1,
                     'isFinished':
                         item['is_finished'] == true || item['is_finished'] == 1,
@@ -145,20 +161,20 @@ class _HomePageState extends State<HomePage> {
               return;
             }
           }
-          lastError = '接口返回格式异常 (${response.statusCode})';
+          errors.add('$apiBase -> 返回格式异常 (${response.statusCode})');
         } else {
-          lastError = 'HTTP ${response.statusCode}';
+          errors.add('$apiBase -> HTTP ${response.statusCode}');
         }
       } catch (e) {
         debugPrint('API error ($apiBase): $e');
-        lastError = e.toString();
+        errors.add('$apiBase -> $e');
       }
     }
 
     if (!mounted) return;
     setState(() {
       _loading = false;
-      _errorMsg = lastError ?? '网络请求失败';
+      _errorMsg = errors.join('\n');
     });
   }
 
@@ -219,7 +235,7 @@ class _HomePageState extends State<HomePage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '加载失败：${_errorMsg ?? "暂无数据"}',
+                          '加载失败：\n${_errorMsg ?? "暂无数据"}',
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 12),
@@ -231,45 +247,67 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                 )
-              : GridView.builder(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 3,
-                    childAspectRatio: 3 / 4,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                  ),
-                  padding: const EdgeInsets.all(8),
-                  itemCount:
-                      _dramas.length + (_currentPage < _totalPages ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == _dramas.length) {
-                      return Center(
-                        child: ElevatedButton(
-                          onPressed: () {
-                            setState(() {
-                              _currentPage++;
-                            });
-                            _loadDramas();
-                          },
-                          child: const Text('加载更多'),
-                        ),
-                      );
-                    }
-                    final drama = _dramas[index];
-                    return DramaCard(
-                      drama: drama,
-                      headers: buildMediaHeaders(_activeApiBase),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => DetailPage(
-                            dramaId: drama['id'] as int,
-                            preferredBase: _activeApiBase,
-                          ),
+              : Column(
+                  children: [
+                    Container(
+                      width: double.infinity,
+                      color: Colors.black45,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        '当前接口: $_activeApiBase',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.amber,
                         ),
                       ),
-                    );
-                  },
+                    ),
+                    Expanded(
+                      child: GridView.builder(
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          childAspectRatio: 3 / 4,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                        ),
+                        padding: const EdgeInsets.all(8),
+                        itemCount: _dramas.length +
+                            (_currentPage < _totalPages ? 1 : 0),
+                        itemBuilder: (context, index) {
+                          if (index == _dramas.length) {
+                            return Center(
+                              child: ElevatedButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _currentPage++;
+                                  });
+                                  _loadDramas();
+                                },
+                                child: const Text('加载更多'),
+                              ),
+                            );
+                          }
+                          final drama = _dramas[index];
+                          return DramaCard(
+                            drama: drama,
+                            headers: buildMediaHeaders(_activeApiBase),
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (context) => DetailPage(
+                                  dramaId: drama['id'] as int,
+                                  preferredBase: _activeApiBase,
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
                 ),
     );
   }
@@ -390,7 +428,9 @@ class DramaCard extends StatelessWidget {
               child: coverUrl.isEmpty
                   ? Container(
                       color: Colors.grey[800],
-                      child: const Center(child: Icon(Icons.broken_image)),
+                      child: const Center(
+                        child: Text('无封面地址', style: TextStyle(fontSize: 11)),
+                      ),
                     )
                   : Image.network(
                       coverUrl,
@@ -398,9 +438,36 @@ class DramaCard extends StatelessWidget {
                       fit: BoxFit.cover,
                       headers: headers,
                       errorBuilder: (context, error, stackTrace) {
+                        final errText = error.toString();
+                        final codeMatch =
+                            RegExp(r'statusCode:\s*(\d+)').firstMatch(errText);
+                        final shortMsg = codeMatch != null
+                            ? '图裂 HTTP ${codeMatch.group(1)}'
+                            : '图片加载失败';
                         return Container(
-                          color: Colors.grey[800],
-                          child: const Center(child: Icon(Icons.broken_image)),
+                          color: Colors.grey[850],
+                          padding: const EdgeInsets.all(6),
+                          child: Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.broken_image,
+                                  color: Colors.orangeAccent,
+                                  size: 24,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  shortMsg,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 10,
+                                    color: Colors.orangeAccent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         );
                       },
                     ),
@@ -503,7 +570,7 @@ class _DetailPageState extends State<DetailPage> {
       ...kApiBases.where((b) => b != widget.preferredBase),
     ];
 
-    String? lastError;
+    final errors = <String>[];
 
     for (final apiBase in basesToTry) {
       try {
@@ -530,8 +597,9 @@ class _DetailPageState extends State<DetailPage> {
             final epPlaySrcs =
                 (data['epPlaySrcs'] as Map<String, dynamic>?) ?? {};
             final availableEps = epPlaySrcs.keys.length;
-            final isFinished = availableEps >= (totalEp is num ? totalEp : 1) ||
-                data['is_finished'] == true;
+            final totalEpNum = int.tryParse('$totalEp') ?? 1;
+            final isFinished =
+                availableEps >= totalEpNum || data['is_finished'] == true;
 
             final keys = epPlaySrcs.keys.map((e) => e.toString()).toList()
               ..sort((a, b) {
@@ -563,21 +631,21 @@ class _DetailPageState extends State<DetailPage> {
             });
             return;
           } else {
-            lastError = '页面未包含剧集数据 (videoInitialData)';
+            errors.add('$apiBase -> 页面未包含 videoInitialData');
           }
         } else {
-          lastError = 'HTTP ${response.statusCode}';
+          errors.add('$apiBase -> HTTP ${response.statusCode}');
         }
       } catch (e) {
         debugPrint('Detail error ($apiBase): $e');
-        lastError = e.toString();
+        errors.add('$apiBase -> $e');
       }
     }
 
     if (!mounted) return;
     setState(() {
       _loading = false;
-      _errorMsg = lastError ?? '加载详情失败';
+      _errorMsg = errors.join('\n');
     });
   }
 
@@ -599,7 +667,7 @@ class _DetailPageState extends State<DetailPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '加载失败：${_errorMsg ?? "未知错误"}',
+                          '详情加载失败：\n${_errorMsg ?? "未知错误"}',
                           textAlign: TextAlign.center,
                         ),
                         const SizedBox(height: 12),
@@ -624,10 +692,19 @@ class _DetailPageState extends State<DetailPage> {
                           headers: buildMediaHeaders(_usedBase),
                           errorBuilder: (context, error, stackTrace) {
                             return Container(
+                              width: double.infinity,
                               height: 240,
-                              color: Colors.grey[800],
-                              child: const Center(
-                                child: Icon(Icons.broken_image, size: 48),
+                              color: Colors.grey[850],
+                              padding: const EdgeInsets.all(16),
+                              child: Center(
+                                child: Text(
+                                  '封面加载失败：\n$error\n\n地址：$coverUrl',
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.orangeAccent,
+                                  ),
+                                ),
                               ),
                             );
                           },
@@ -750,6 +827,8 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _loading = true;
   String? _errorMsg;
   String _resolvedUrl = '';
+  String _probeResult = '未检测';
+  String _rawSourcePreview = '';
   Timer? _timer;
 
   @override
@@ -771,33 +850,68 @@ class _PlayerPageState extends State<PlayerPage> {
     return normalizeMediaUrl(candidate, widget.apiBase);
   }
 
+  void _onControllerUpdate() {
+    final c = _controller;
+    if (c == null || !mounted) return;
+    if (c.value.hasError) {
+      final desc = c.value.errorDescription ?? '播放器未知错误';
+      if (_errorMsg != desc) {
+        setState(() {
+          _loading = false;
+          _errorMsg = '播放器报错：$desc';
+        });
+      }
+    }
+  }
+
   Future<void> _initPlayer() async {
+    final rawSource = widget.epPlaySrcs[widget.episodeKey];
+    final videoUrl = _extractVideoUrl(rawSource);
+
     setState(() {
       _loading = true;
       _errorMsg = null;
+      _resolvedUrl = videoUrl;
+      _rawSourcePreview = rawSource?.toString() ?? 'null';
+      _probeResult = '检测中...';
     });
-
-    final rawSource = widget.epPlaySrcs[widget.episodeKey];
-    final videoUrl = _extractVideoUrl(rawSource);
-    _resolvedUrl = videoUrl;
 
     if (videoUrl.isEmpty) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _errorMsg = '该集没有可用的播放地址';
+        _probeResult = '无地址';
       });
       return;
     }
 
+    final headers = buildMediaHeaders(widget.apiBase);
+    final probe = await probeHttpStatus(videoUrl, headers);
+    if (!mounted) return;
+    setState(() {
+      _probeResult = probe;
+    });
+
     try {
-      await _controller?.dispose();
+      final oldController = _controller;
+      if (oldController != null) {
+        oldController.removeListener(_onControllerUpdate);
+        await oldController.dispose();
+      }
+
       final controller = VideoPlayerController.networkUrl(
         Uri.parse(videoUrl),
-        httpHeaders: buildMediaHeaders(widget.apiBase),
+        httpHeaders: headers,
       );
+      controller.addListener(_onControllerUpdate);
       _controller = controller;
-      await controller.initialize();
+
+      await controller.initialize().timeout(const Duration(seconds: 15));
+
+      if (controller.value.hasError) {
+        throw Exception(controller.value.errorDescription ?? '初始化后播放器异常');
+      }
 
       final prefs = await SharedPreferences.getInstance();
       final savedTime =
@@ -815,7 +929,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _errorMsg = '播放初始化失败：$e';
+        _errorMsg = '播放失败：$e';
       });
     }
   }
@@ -842,6 +956,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     _timer?.cancel();
+    _controller?.removeListener(_onControllerUpdate);
     _controller?.dispose();
     super.dispose();
   }
@@ -852,92 +967,117 @@ class _PlayerPageState extends State<PlayerPage> {
         ? '第${widget.episodeKey}集'
         : widget.episodeKey;
 
+    final isReady = _controller != null &&
+        _controller!.value.isInitialized &&
+        !_controller!.value.hasError &&
+        _errorMsg == null;
+
     return Scaffold(
       appBar: AppBar(
         title: Text('${widget.dramaTitle} - $epLabel'),
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : (_errorMsg != null ||
-                  _controller == null ||
-                  !_controller!.value.isInitialized)
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _errorMsg ?? '视频未就绪',
-                          textAlign: TextAlign.center,
-                        ),
-                        if (_resolvedUrl.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            '地址: $_resolvedUrl',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        ElevatedButton(
-                          onPressed: _initPlayer,
-                          child: const Text('重试'),
-                        ),
-                      ],
-                    ),
+      body: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_loading)
+              const SizedBox(
+                height: 220,
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (isReady)
+              Column(
+                children: [
+                  AspectRatio(
+                    aspectRatio: _controller!.value.aspectRatio > 0
+                        ? _controller!.value.aspectRatio
+                        : 16 / 9,
+                    child: VideoPlayer(_controller!),
                   ),
-                )
-              : Column(
-                  children: [
-                    AspectRatio(
-                      aspectRatio: _controller!.value.aspectRatio > 0
-                          ? _controller!.value.aspectRatio
-                          : 16 / 9,
-                      child: VideoPlayer(_controller!),
-                    ),
-                    VideoProgressIndicator(
-                      _controller!,
-                      allowScrubbing: true,
-                    ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.replay_10),
-                          onPressed: () => _controller!.seekTo(
-                            _controller!.value.position -
-                                const Duration(seconds: 10),
-                          ),
+                  VideoProgressIndicator(
+                    _controller!,
+                    allowScrubbing: true,
+                  ),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.replay_10),
+                        onPressed: () => _controller!.seekTo(
+                          _controller!.value.position -
+                              const Duration(seconds: 10),
                         ),
-                        IconButton(
-                          icon: Icon(
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          _controller!.value.isPlaying
+                              ? Icons.pause
+                              : Icons.play_arrow,
+                        ),
+                        onPressed: () {
+                          setState(() {
                             _controller!.value.isPlaying
-                                ? Icons.pause
-                                : Icons.play_arrow,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _controller!.value.isPlaying
-                                  ? _controller!.pause()
-                                  : _controller!.play();
-                            });
-                          },
+                                ? _controller!.pause()
+                                : _controller!.play();
+                          });
+                        },
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.forward_10),
+                        onPressed: () => _controller!.seekTo(
+                          _controller!.value.position +
+                              const Duration(seconds: 10),
                         ),
-                        IconButton(
-                          icon: const Icon(Icons.forward_10),
-                          onPressed: () => _controller!.seekTo(
-                            _controller!.value.position +
-                                const Duration(seconds: 10),
-                          ),
-                        ),
-                      ],
+                      ),
+                    ],
+                  ),
+                ],
+              )
+            else
+              Container(
+                color: Colors.grey[900],
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      color: Colors.orangeAccent,
+                      size: 40,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _errorMsg ?? '视频未就绪',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.orangeAccent),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      onPressed: _initPlayer,
+                      child: const Text('重试'),
                     ),
                   ],
                 ),
+              ),
+            Container(
+              margin: const EdgeInsets.all(12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: SelectableText(
+                '【手机诊断信息】\n'
+                '接口域名：${widget.apiBase}\n'
+                '链接检测：$_probeResult\n'
+                '解析地址：$_resolvedUrl\n'
+                '原始数据：$_rawSourcePreview',
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
